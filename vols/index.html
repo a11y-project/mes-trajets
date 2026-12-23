@@ -14,15 +14,26 @@
   h1 { font-size: 1.5rem; line-height: 1.25; }
   h2 { font-size: 1.25rem; }
   select, input, button { font: inherit; padding: .3rem .6rem; }
+  #legs { display: flex; gap: .25rem; border-bottom: 2px solid var(--line); margin-top: 1rem; }
+  #legs [role="tab"] { background: none; color: inherit; border: 0; border-bottom: 4px solid transparent; margin-bottom: -2px; padding: .6rem 1.25rem; cursor: pointer; }
+  #legs [role="tab"][aria-selected="true"] { border-bottom-color: currentColor; font-weight: 700; }
   #days { display: flex; flex-wrap: wrap; gap: .5rem; margin-bottom: 1rem; }
   #days [role="tab"] { background: none; color: inherit; border: 1px solid var(--line); border-radius: .4rem; padding: .5rem .75rem; cursor: pointer; text-align: left; }
   #days [role="tab"][aria-selected="true"] { border: 3px solid currentColor; font-weight: 700; }
   #days span { display: block; }
+  #days-nav { display: flex; gap: .5rem; margin-bottom: 1rem; }
+  #days-nav > button { flex: 0 0 6.5rem; }
+  #days-nav #days { flex: 1; justify-content: center; align-content: start; margin: 0; }
+  #days-nav button[aria-disabled="true"] { opacity: .5; }
   [hidden] { display: none !important; }
   #flights { list-style: none; margin: 0; padding: 0; font-variant-numeric: tabular-nums; }
   #flights > li { border: 1px solid var(--line); border-radius: .6rem; padding: .75rem 1rem; margin-bottom: .75rem; line-height: 1.8; }
   #flights h3 { font-size: 1.1rem; margin: 0 0 .25rem; }
   #flights ul { margin: 0; padding-left: 1.25rem; }
+  #compare-list { list-style: none; margin: 0; padding: 0; font-variant-numeric: tabular-nums; }
+  #compare-list > li { border: 1px solid var(--line); border-radius: .6rem; padding: .75rem 1rem; margin-bottom: .75rem; line-height: 1.8; }
+  #compare-list h3 { font-size: 1.1rem; margin: 0 0 .25rem; }
+  #compare-list ul { margin: 0; padding-left: 1.25rem; }
   .price { font-size: 1.25rem; font-weight: 700; }
   .muted { color: var(--muted); }
   #message:not(:empty) { border: 2px solid var(--warn); border-radius: .4rem; padding: .5rem .75rem; }
@@ -33,7 +44,10 @@
   <h1 id="title">Vols Paris – Marseille, Air France et Transavia</h1>
   <p id="quota" role="status"></p>
   <form id="search">
-    <p><label>Date <select id="date"></select></label>
+    <p><label>Départ <select id="date"></select></label>
+      <label id="return-field">Retour <select id="return"></select></label>
+      <label><input type="checkbox" id="oneway"> Aller simple</label></p>
+    <p>
       <button type="button" id="swap" aria-label="Inverser le sens : Marseille vers Paris">⇄ Inverser le sens</button>
       <button id="submit">Rechercher</button></p>
   </form>
@@ -46,14 +60,31 @@
     <p><small>La clé reste dans ce navigateur et n'est envoyée qu'à Air France-KLM.</small></p>
   </form>
 
+  <section id="compare" hidden>
+    <h2>Comparatif aller-retour</h2>
+    <p id="compare-summary" role="status"></p>
+    <p><button type="button" id="compare-again" hidden>Comparer les nouvelles dates</button></p>
+    <ul id="compare-list" role="list"></ul>
+    <p><button type="button" id="compare-more" hidden></button></p>
+  </section>
+  <div id="legs" role="tablist" aria-label="Sens du voyage">
+    <button type="button" role="tab" id="leg-aller" aria-controls="leg-panel">Aller</button>
+    <button type="button" role="tab" id="leg-retour" aria-controls="leg-panel">Retour</button>
+  </div>
+  <div id="leg-panel">
   <h2 id="route" aria-live="polite">Paris vers Marseille</h2>
-  <div id="days" role="tablist" aria-label="Dates autour de votre recherche" hidden></div>
+  <div id="days-nav" hidden>
+    <button type="button" id="prev">‹ Dates précédentes</button>
+    <div id="days" role="tablist" aria-label="Dates autour de votre recherche" hidden></div>
+    <button type="button" id="next">Dates suivantes ›</button>
+  </div>
   <div id="panel">
     <p class="muted" id="updated" role="status"></p>
     <ul id="flights" role="list"></ul>
   </div>
+  </div>
   <p><button type="button" id="forget" hidden>Oublier la clé API</button></p>
-  <p><small>Prix d'un aller simple pour un adulte, fournis par l’API Air France-KLM au moment de la recherche. Ils changent souvent :
+  <p><small>Prix d'un aller simple pour un adulte, fournis par l’API Air France-KLM au moment de la recherche. Les onglets Aller et Retour donnent des allers simples ; le comparatif donne le prix d’un billet aller-retour. Les prix changent souvent :
     vérifiez sur <a href="https://wwws.airfrance.fr">Air France</a> ou
     <a href="https://www.transavia.com/fr-FR/accueil/">Transavia</a> avant de réserver.</small></p>
 </main>
@@ -74,7 +105,11 @@ const stamp = new Intl.DateTimeFormat('fr-FR', { dateStyle: 'long', timeStyle: '
 const euros = new Intl.NumberFormat('fr-FR', { style: 'currency', currency: 'EUR' });
 const day = (offset) =>
   new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Paris' }).format(new Date(Date.now() + offset * 86_400_000));
-let sens = 'aller';
+let reversed = false; // voyage inversé : on part de Marseille
+let leg = 'aller'; // onglet affiché : « aller » ou « retour »
+let sens = 'PM'; // sens des vols affichés : « PM » (Paris vers Marseille) ou « MP »
+const dateSelect = () => $(leg === 'retour' ? 'return' : 'date');
+const minDate = () => (leg === 'retour' ? $('date').value : day(0)); // pas de retour avant le départ
 
 function el(tag, content, className) {
   const node = document.createElement(tag);
@@ -119,7 +154,7 @@ function flights(json) {
 
 function demoFlights() {
   const flight = (from, to, departure, arrival, airline, number, price) => ({ from, to, departure, arrival, airline, number, price });
-  return sens === 'aller'
+  return sens === 'PM'
     ? [flight('ORY', 'MRS', '07:00', '08:20', 'Transavia (démo)', 'TO 0000', 50), flight('CDG', 'MRS', '09:30', '10:55', 'Air France (démo)', 'AF 0000', 100)]
     : [flight('MRS', 'ORY', '18:00', '19:25', 'Transavia (démo)', 'TO 0001', 50)];
 }
@@ -140,7 +175,7 @@ function countCall() {
   showQuota();
 }
 
-const airports = () => (sens === 'aller' ? [PARIS, MARSEILLE] : [MARSEILLE, PARIS]);
+const airports = () => (sens === 'PM' ? [PARIS, MARSEILLE] : [MARSEILLE, PARIS]);
 
 // Air France n'accepte qu'un appel par seconde : les appels attendent leur tour.
 let nextSlot = 0;
@@ -150,8 +185,12 @@ async function waitTurn() {
   await new Promise((resolve) => setTimeout(resolve, start - Date.now()));
 }
 
-async function post(path, connection, extra, key) {
+function post(path, connection, extra, key) {
   const [origin, destination] = airports(); // le sens au moment de la demande
+  return send(path, [{ ...connection, origin, destination }], extra, key);
+}
+
+async function send(path, requestedConnections, extra, key) {
   await waitTurn();
   countCall();
   const res = await fetch(API_URL + path, {
@@ -162,7 +201,7 @@ async function post(path, connection, extra, key) {
     },
     body: JSON.stringify({
       ...extra, commercialCabins: ['ECONOMY'], passengers: [{ id: 1, type: 'ADT' }], bookingFlow: 'LEISURE',
-      requestedConnections: [{ ...connection, origin, destination }],
+      requestedConnections,
     }),
     signal: AbortSignal.timeout(30_000),
   });
@@ -222,6 +261,135 @@ function show(list, at) {
   if (!list.length) $('flights').append(el('li', 'Aucun vol direct trouvé à cette date.'));
 }
 
+// Billets aller-retour, du moins cher au plus cher : pour chaque vol aller, l'API donne le meilleur retour.
+function roundTrips(json) {
+  const leg = (side, id) => {
+    const connection = json.connections?.[side]?.find((c) => c.id === id);
+    if (connection?.segments.length !== 1) return null; // vols directs seulement
+    const [s] = connection.segments;
+    return {
+      from: s.origin.code, to: s.destination.code,
+      departure: s.departureDateTime.slice(11, 16), arrival: s.arrivalDateTime.slice(11, 16),
+      airline: (s.marketingFlight.operatingFlight ?? s.marketingFlight).carrier.name,
+      number: `${s.marketingFlight.carrier.code} ${s.marketingFlight.number}`,
+    };
+  };
+  return (json.recommendations ?? []).flatMap((r) => r.flightProducts).map((product) => {
+    const [out, back] = product.connections;
+    return { price: product.price.totalPrice, out: leg(0, out.connectionId), back: leg(1, back.connectionId) };
+  }).filter((t) => t.out && t.back).sort((a, b) => a.price - b.price);
+}
+
+function demoRoundTrips() {
+  const [a, b] = reversed ? ['MRS', 'ORY'] : ['ORY', 'MRS'];
+  const leg = (from, to, departure, arrival, number) => ({ from, to, departure, arrival, airline: 'Transavia (démo)', number });
+  return [90, 120, 150, 180].map((price, i) => ({
+    price, out: leg(a, b, `0${i + 6}:00`, `0${i + 7}:20`, 'TO 0000'), back: leg(b, a, '18:00', '19:25', 'TO 0001'),
+  }));
+}
+
+const MAX = 3; // billets visibles avant « Afficher plus »
+let trips = [];
+let expanded = false;
+let compared = null; // voyage sur lequel porte le comparatif
+let compareRun = 0;
+const voyage = () => `${reversed}|${$('date').value}|${$('return').value}`;
+
+function showTrips() {
+  $('compare-list').replaceChildren(...trips.slice(0, expanded ? trips.length : MAX).map((t) => {
+    const item = document.createElement('li');
+    const describe = (f) => `${f.airline} ${f.number}, ${f.departure} ${AIRPORTS[f.from] ?? f.from} vers ${f.arrival} ${AIRPORTS[f.to] ?? f.to}`;
+    const details = document.createElement('ul');
+    details.append(el('li', `Aller : ${describe(t.out)}`), el('li', `Retour : ${describe(t.back)}`));
+    item.append(el('h3', `${euros.format(t.price)}, départ ${t.out.departure}, retour ${t.back.departure}`), details);
+    return item;
+  }));
+  $('compare-more').hidden = trips.length <= MAX;
+  $('compare-more').textContent = expanded ? 'Afficher moins' : 'Afficher plus';
+}
+
+function hideCompare() {
+  compareRun++;
+  compared = null;
+  $('compare').hidden = true;
+}
+
+// Après le choix d'une autre date par un onglet, on propose de refaire le comparatif sans le lancer.
+function checkCompare() {
+  if (!compared || compared === voyage()) return;
+  compareRun++;
+  trips = [];
+  showTrips();
+  $('compare-summary').textContent = 'Les dates ont changé.';
+  $('compare-again').hidden = false;
+}
+
+async function compare() {
+  if ($('oneway').checked) return hideCompare();
+  const key = DEMO ? null : apiKey();
+  if (!DEMO && !key) return;
+  const run = ++compareRun;
+  compared = voyage();
+  trips = [];
+  expanded = false;
+  showTrips();
+  $('compare').hidden = false;
+  $('compare-again').hidden = true;
+  $('compare-summary').textContent = 'Comparaison en cours…';
+  const outDate = $('date').value;
+  const backDate = $('return').value;
+  const [origin, destination] = reversed ? [MARSEILLE, PARIS] : [PARIS, MARSEILLE];
+  const oneWay = async (direction, date, from, to) => {
+    if (DEMO) return [{ price: 60 }];
+    return (await remember(`vols3|${direction}|${date}`, async () =>
+      flights(await send('available-offers', [{ departureDate: date, origin: from, destination: to }], {}, key)))).value;
+  };
+  try {
+    const found = DEMO ? demoRoundTrips() : (await remember(`ar|${compared}`, async () =>
+      roundTrips(await send('available-offers', [
+        { departureDate: outDate, origin, destination },
+        { departureDate: backDate, origin: destination, destination: origin },
+      ], {}, key)))).value;
+    const [there, back] = await Promise.all([
+      oneWay(reversed ? 'MP' : 'PM', outDate, origin, destination),
+      oneWay(reversed ? 'PM' : 'MP', backDate, destination, origin),
+    ]);
+    if (run !== compareRun) return;
+    trips = found;
+    showTrips();
+    const cheapest = (list) => Math.min(...list.map((f) => f.price).filter((p) => p !== null));
+    const separate = cheapest(there) + cheapest(back);
+    const period = `Départ ${tabDate.format(new Date(`${outDate}T12:00Z`))}, retour ${tabDate.format(new Date(`${backDate}T12:00Z`))}.`;
+    if (!trips.length) {
+      $('compare-summary').textContent = `${period} Aucun billet aller-retour direct trouvé.`;
+      return;
+    }
+    const gap = separate - trips[0].price;
+    const verdict = !Number.isFinite(separate) ? ''
+      : Math.abs(gap) < 0.01 ? 'Les deux formules sont au même prix.'
+      : gap > 0 ? `Le billet aller-retour coûte ${euros.format(gap)} de moins.`
+      : `Les deux allers simples coûtent ${euros.format(-gap)} de moins.`;
+    $('compare-summary').textContent = `${period} Billet aller-retour le moins cher : ${euros.format(trips[0].price)}.`
+      + (Number.isFinite(separate) ? ` Deux allers simples les moins chers : ${euros.format(separate)}. ${verdict}` : '');
+  } catch (err) {
+    if (run !== compareRun) return;
+    $('compare-summary').textContent = err instanceof TypeError || err.name === 'TimeoutError' ? 'Impossible de joindre l’API.' : err.message;
+    $('compare-again').hidden = false;
+  }
+}
+
+$('compare-again').addEventListener('click', compare);
+$('compare-more').addEventListener('click', () => {
+  expanded = !expanded;
+  showTrips();
+  // Le focus va sur le premier billet qui vient d'apparaître.
+  const first = expanded ? $('compare-list').children[MAX] : null;
+  if (first) {
+    first.tabIndex = -1;
+    first.focus();
+  }
+});
+
 function clearResults() {
   $('flights').replaceChildren();
   $('updated').textContent = '';
@@ -231,6 +399,7 @@ function clearResults() {
 function clearDays() {
   $('days').replaceChildren();
   $('days').hidden = true;
+  $('days-nav').hidden = true;
   $('panel').removeAttribute('role');
   clearResults();
 }
@@ -238,7 +407,7 @@ function clearDays() {
 const tabDate = new Intl.DateTimeFormat('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' });
 const shift = (date, days) => new Date(Date.parse(`${date}T12:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
 // Deux jours avant et deux jours après la date choisie, sans remonter dans le passé.
-const around = (date) => [-2, -1, 0, 1, 2].map((n) => shift(date, n)).filter((d) => d >= day(0));
+const around = (date) => [-2, -1, 0, 1, 2].map((n) => shift(date, n)).filter((d) => d >= minDate());
 
 function setTabPrice(date, price) {
   const label = $(`jour-${date}`)?.lastChild;
@@ -262,8 +431,10 @@ function showDays(dates, prices, selected) {
     tab.setAttribute('aria-controls', 'panel');
     tab.append(el('span', tabDate.format(new Date(`${date}T12:00Z`))), ' ', el('span', ''));
     tab.addEventListener('click', () => {
-      $('date').value = date;
-      saveDate();
+      dateSelect().value = date;
+      syncReturn();
+      saveTrip();
+      checkCompare();
       selectTab(date);
       loadFlights(date);
     });
@@ -273,7 +444,74 @@ function showDays(dates, prices, selected) {
   $('panel').setAttribute('role', 'tabpanel');
   for (const date of dates) setTabPrice(date, prices[date]);
   selectTab(selected);
+  // Aucun onglet choisi : le premier reste accessible au clavier.
+  if (!dates.includes(selected)) $('days').firstChild.tabIndex = 0;
+  shown = dates;
+  $('days-nav').hidden = false;
+  // aria-disabled plutôt que disabled : le bouton garde le focus.
+  $('prev').setAttribute('aria-disabled', dates[0] <= minDate());
+  $('next').setAttribute('aria-disabled', dates.at(-1) >= day(LAST));
+  labelNav('prev', 'Dates précédentes', -1);
+  labelNav('next', 'Dates suivantes', 1);
 }
+
+let shown = []; // dates des onglets affichés
+const LAST = 89; // dernière date proposée dans la liste
+
+// Prix de plusieurs jours : une seule requête, et aucune s'ils sont tous encore en mémoire.
+async function pricesFor(dates, key) {
+  const name = (date) => `prix2|${sens}|${date}`;
+  const saved = dates.map((date) => JSON.parse(sessionStorage.getItem(name(date)) ?? 'null'));
+  if (saved.every((entry) => entry && Date.now() - entry.at < TTL)) {
+    return Object.fromEntries(dates.map((date, i) => [date, saved[i].value]));
+  }
+  const names = dates.map(name); // le sens au moment de la demande
+  const prices = lowestPrices(await post('lowest-fare-offers',
+    { dateInterval: `${dates[0]}/${dates.at(-1)}` }, { type: 'DAY' }, key));
+  dates.forEach((date, i) => sessionStorage.setItem(names[i], JSON.stringify({ at: Date.now(), value: prices[date] ?? null })));
+  return prices;
+}
+
+// Les dates qu'affichera un clic sur « précédentes » (-1) ou « suivantes » (1).
+function datesFor(step) {
+  // En remontant jusqu’à aujourd’hui, on garde cinq dates, quitte à en revoir certaines.
+  let start = step > 0 ? shift(shown.at(-1), 1) : shift(shown[0], -5);
+  if (start < minDate()) start = minDate();
+  return [0, 1, 2, 3, 4].map((n) => shift(start, n)).filter((d) => d <= day(LAST));
+}
+
+// Le nom de chaque bouton annonce la période obtenue.
+function labelNav(id, text, step) {
+  const button = $(id);
+  if (button.getAttribute('aria-disabled') === 'true') return button.setAttribute('aria-label', text);
+  const dates = datesFor(step);
+  const name = (date) => tabDate.format(new Date(`${date}T12:00Z`));
+  button.setAttribute('aria-label', `${text} : du ${name(dates[0])} au ${name(dates.at(-1))}`);
+}
+
+async function moveDays(step) {
+  if ($(step > 0 ? 'next' : 'prev').getAttribute('aria-disabled') === 'true') return;
+  const dates = datesFor(step);
+  if (!dates.length) return;
+  const key = DEMO ? null : apiKey();
+  if (!DEMO && !key) return;
+  const run = ++latest;
+  const direction = sens;
+  clearResults();
+  $('updated').textContent = 'Recherche des prix…';
+  let prices = {};
+  try {
+    prices = DEMO ? Object.fromEntries(dates.map((d, i) => [d, 50 + i * 10])) : await pricesFor(dates, key);
+  } catch (err) {
+    if (run === latest) $('message').textContent = err.message;
+  }
+  if (run !== latest || direction !== sens) return;
+  showDays(dates, prices, null);
+  // Les vols ne sont cherchés que pour la date choisie ensuite : une requête de moins.
+  $('updated').textContent = `Dates du ${tabDate.format(new Date(`${dates[0]}T12:00Z`))} au ${tabDate.format(new Date(`${dates.at(-1)}T12:00Z`))}. Choisissez une date pour voir ses vols.`;
+}
+$('prev').addEventListener('click', () => moveDays(-1));
+$('next').addEventListener('click', () => moveDays(1));
 
 // Au clavier, les flèches déplacent seulement le focus : Entrée ou Espace lance la recherche,
 // pour ne pas consommer de requêtes en parcourant les dates.
@@ -323,7 +561,8 @@ async function loadFlights(date) {
 
 async function search() {
   clearDays();
-  const selected = $('date').value;
+  const selected = dateSelect().value;
+  searched = true;
   const dates = around(selected);
   if (DEMO) {
     showDays(dates, Object.fromEntries(dates.map((d, i) => [d, 50 + i * 10])), selected);
@@ -336,14 +575,12 @@ async function search() {
   const direction = sens;
   let prices = {};
   try {
-    const interval = `${dates[0]}/${dates.at(-1)}`;
-    prices = (await remember(`prix|${direction}|${interval}`, async () =>
-      lowestPrices(await post('lowest-fare-offers', { dateInterval: interval }, { type: 'DAY' }, key)))).value;
+    prices = await pricesFor(dates, key);
   } catch {
     // Sans les prix, les onglets restent utilisables et les vols sont tout de même cherchés.
   }
   $('submit').disabled = false;
-  if (direction !== sens || $('date').value !== selected) return; // le choix a changé entre-temps
+  if (direction !== sens || dateSelect().value !== selected) return; // le choix a changé entre-temps
   showDays(dates, prices, selected);
   await loadFlights(selected);
 }
@@ -356,29 +593,101 @@ for (let offset = 0; offset < 90; offset++) {
   const value = day(offset);
   $('date').add(new Option(longDate.format(new Date(`${value}T12:00Z`)), value, offset === 1, offset === 1));
 }
-// La dernière date recherchée est reprise, sauf si elle est passée. Aucune recherche n’est lancée.
-const DATE_NAME = 'vols-date';
-const saveDate = () => localStorage.setItem(DATE_NAME, $('date').value);
-const savedDate = localStorage.getItem(DATE_NAME);
-if ([...$('date').options].some((o) => o.value === savedDate)) $('date').value = savedDate;
-$('forget').hidden = DEMO || Boolean(configKey) || !localStorage.getItem(KEY_NAME);
-clearDays();
+// Retour présélectionné une semaine après le départ.
+for (const option of $('date').options) $('return').add(new Option(option.text, option.value));
+$('return').selectedIndex = 8;
 
-// Aucun appel à l'API sans action : bouton « Rechercher » ou choix d'un onglet de date.
-$('search').addEventListener('submit', (event) => { event.preventDefault(); saveDate(); search(); });
-$('date').addEventListener('change', () => { latest++; clearDays(); });
-$('swap').addEventListener('click', () => {
-  sens = sens === 'aller' ? 'retour' : 'aller';
-  const [route, other] = sens === 'aller' ? ['Paris vers Marseille', 'Marseille vers Paris'] : ['Marseille vers Paris', 'Paris vers Marseille'];
-  $('route').textContent = route;
-  // Le titre de la page et celui de l’onglet suivent le sens.
-  const title = `Vols ${route.replace(' vers ', ' – ')}, Air France et Transavia`;
+let searched = false; // une recherche a-t-elle été lancée pour ces choix ?
+
+// Interdit un retour avant le départ.
+function syncReturn() {
+  const departure = $('date').value;
+  for (const option of $('return').options) option.disabled = option.value < departure;
+  if ($('return').value < departure) $('return').value = departure;
+}
+
+// Les derniers choix sont repris à la visite suivante, sauf les dates passées.
+const saveTrip = () => localStorage.setItem('vols-voyage',
+  JSON.stringify({ date: $('date').value, back: $('return').value, oneway: $('oneway').checked }));
+function restoreTrip() {
+  const saved = JSON.parse(localStorage.getItem('vols-voyage') ?? 'null');
+  const known = (select, value) => [...select.options].some((o) => o.value === value);
+  if (known($('date'), saved?.date)) $('date').value = saved.date;
+  if (known($('return'), saved?.back)) $('return').value = saved.back;
+  $('oneway').checked = saved?.oneway === true;
+}
+
+// Titres, onglets et champs selon le voyage choisi.
+function showTrip() {
+  const oneway = $('oneway').checked;
+  if (oneway) leg = 'aller';
+  sens = reversed !== (leg === 'retour') ? 'MP' : 'PM';
+  const [from, to] = reversed ? ['Marseille', 'Paris'] : ['Paris', 'Marseille'];
+  const title = `Vols ${from} – ${to}, Air France et Transavia`;
   $('title').textContent = title;
   document.title = title;
-  // Comme sur la page des trajets : le bouton annonce le sens obtenu en l’activant.
-  $('swap').setAttribute('aria-label', `Inverser le sens : ${other}`);
+  $('route').textContent = sens === 'PM' ? 'Paris vers Marseille' : 'Marseille vers Paris';
+  // Comme sur la page des trajets : le bouton annonce le voyage obtenu en l’activant.
+  $('swap').setAttribute('aria-label', `Inverser le sens : ${to} vers ${from}`);
+  $('return-field').hidden = oneway;
+  $('legs').hidden = oneway;
+  if (oneway) $('leg-panel').removeAttribute('role');
+  else $('leg-panel').setAttribute('role', 'tabpanel');
+  for (const name of ['aller', 'retour']) {
+    $(`leg-${name}`).setAttribute('aria-selected', name === leg);
+    $(`leg-${name}`).tabIndex = name === leg ? 0 : -1;
+  }
+}
+
+function reset() {
   latest++;
+  searched = false;
+  showTrip();
   clearDays();
+  hideCompare();
+}
+
+// Un onglet ne cherche ses vols que lorsqu'on l'ouvre : pas de requête inutile.
+function selectLeg(name) {
+  if (name === leg) return;
+  leg = name;
+  latest++;
+  showTrip();
+  clearDays();
+  if (searched) search();
+}
+for (const name of ['aller', 'retour']) $(`leg-${name}`).addEventListener('click', () => selectLeg(name));
+// Les flèches déplacent le focus, Entrée ou Espace ouvre l'onglet.
+$('legs').addEventListener('keydown', (event) => {
+  if (!['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(event.key)) return;
+  event.preventDefault();
+  const other = event.key === 'Home' ? 'aller' : event.key === 'End' ? 'retour'
+    : document.activeElement.id === 'leg-aller' ? 'retour' : 'aller';
+  $(`leg-${other}`).focus();
+});
+
+restoreTrip();
+syncReturn();
+$('forget').hidden = DEMO || Boolean(configKey) || !localStorage.getItem(KEY_NAME);
+reset();
+
+// Aucun appel à l'API sans action : bouton « Rechercher » ou choix d'un onglet.
+$('search').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  saveTrip();
+  leg = 'aller';
+  showTrip();
+  hideCompare();
+  await search();
+  if (searched) await compare();
+});
+for (const id of ['date', 'return', 'oneway']) {
+  $(id).addEventListener('change', () => { syncReturn(); saveTrip(); reset(); });
+}
+$('swap').addEventListener('click', () => {
+  reversed = !reversed;
+  leg = 'aller';
+  reset();
 });
 $('keyform').addEventListener('submit', (event) => {
   event.preventDefault();
