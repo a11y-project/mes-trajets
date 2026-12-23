@@ -191,7 +191,7 @@ function showDirection(card) {
   card.heading.replaceChildren(el('span', line.name, 'badge'), ` ${from} vers ${to}`);
   // Le nom du bouton annonce le trajet que l'on obtiendra, et non celui affiché dans le titre.
   const other = routeOf(card, !reversed.has(card.base));
-  card.swap.setAttribute('aria-label', `Inverser le sens : voir ${other.from} vers ${other.to}`);
+  card.swap.setAttribute('aria-label', `Inverser le sens : ${other.from} vers ${other.to}`);
 }
 
 // Met à jour un élément déjà affiché sans le détruire : le focus et le curseur d'un lecteur
