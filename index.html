@@ -1,0 +1,371 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mes prochains départs</title>
+<style>
+  :root { color-scheme: light dark; --bg: #fff; --fg: #14181f; --muted: #4a5261; --line: #d5d9e0; --warn: #8a4b00; --bad: #a3111f; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #12151b; --fg: #f1f3f7; --muted: #b6bdca; --line: #343a46; --warn: #ffbd66; --bad: #ff8d96; }
+  }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 1rem/1.5 system-ui, sans-serif; }
+  main { max-width: 46rem; margin: 0 auto; padding: 1rem; }
+  h1 { font-size: 1.5rem; line-height: 1.25; }
+  .badge { display: inline-block; background: #ffcd00; color: #000; border-radius: .3rem; padding: 0 .5rem; }
+  button, input[type="password"] { font: inherit; padding: .3rem .6rem; }
+  #updated { color: var(--muted); }
+  h2 { font-size: 1.25rem; margin: 2.5rem 0 .25rem; }
+  .rows { list-style: none; margin: 0; padding: 0; font-variant-numeric: tabular-nums; }
+  .rows > li { padding: .75rem 0; line-height: 2; border-bottom: 1px solid var(--line); }
+  .error { color: var(--warn); }
+  .muted { color: var(--muted); }
+  .time { font-size: 1.25rem; font-weight: 700; white-space: nowrap; }
+  .delayed { color: var(--warn); font-weight: 600; }
+  .cancelled { color: var(--bad); font-weight: 600; }
+  .is-cancelled .time, .is-cancelled .dest { text-decoration: line-through; }
+  summary { cursor: pointer; }
+  .rows ol { margin: 0; line-height: 1.8; }
+  [role="tablist"] { display: flex; gap: .25rem; border-bottom: 2px solid var(--line); margin-top: 1rem; }
+  [role="tab"] { background: none; color: inherit; border: 0; border-bottom: 4px solid transparent; margin-bottom: -2px; padding: .6rem 1rem; cursor: pointer; }
+  [role="tab"][aria-selected="true"] { border-bottom-color: currentColor; font-weight: 700; }
+  [hidden] { display: none !important; }
+  #message:not(:empty), #demo { border: 2px solid var(--warn); border-radius: .4rem; padding: .5rem .75rem; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Mes prochains départs</h1>
+  <p id="demo" hidden><strong>Mode démo :</strong> les passages affichés sont fictifs.</p>
+
+  <div id="message" role="status"></div>
+
+  <form id="keyform" hidden>
+    <p><label for="key">Clé API PRIM</label>
+      <input type="password" id="key" required autocomplete="off">
+      <button>Enregistrer</button></p>
+    <p><small>Créez un jeton gratuit sur <a href="https://prim.iledefrance-mobilites.fr">la plateforme PRIM</a>.
+      La clé reste dans ce navigateur et n'est envoyée qu'à PRIM.</small></p>
+  </form>
+
+  <p id="updated">Chargement…</p>
+  <div id="tabs" role="tablist" aria-label="Type de transport"></div>
+  <div id="trips"></div>
+  <p><small>Source : Île-de-France Mobilités, plateforme PRIM.</small></p>
+  <p><label><input type="checkbox" id="auto" checked> Actualisation automatique</label></p>
+  <p><button type="button" id="forget" hidden>Oublier la clé API</button></p>
+</main>
+
+<script src="config.js"></script>
+<script src="departures.js"></script>
+<script>
+const API_URL = 'https://prim.iledefrance-mobilites.fr/marketplace/stop-monitoring?MonitoringRef=';
+const KEY_NAME = 'prim-api-key';
+const SENS_NAME = 'trajets-inverses';
+const MAX = 3; // passages visibles avant « Afficher plus »
+const TTL = 55_000;
+const DEMO = new URLSearchParams(location.search).has('demo');
+const $ = (id) => document.getElementById(id);
+const clock = new Intl.DateTimeFormat('fr-FR', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Paris' });
+
+// Les trajets de la page, dans l'ordre d'affichage.
+const TRIPS = ['', 'austerlitz', 'michel', 'bfm', 'tf1', 'tvm', 't9', 'b185'];
+
+function el(tag, content, className) {
+  const node = document.createElement(tag);
+  node.textContent = content;
+  if (className) node.className = className;
+  return node;
+}
+
+// N'écrit que si le texte change, pour éviter les annonces répétées des lecteurs d'écran.
+function announce(message) {
+  if ($('message').textContent !== message) $('message').textContent = message;
+}
+
+const reversed = new Set(JSON.parse(localStorage.getItem(SENS_NAME) ?? '[]'));
+const opened = new Set(); // volets ouverts, conservés d'une actualisation à l'autre
+// La clé de config.js est prioritaire ; sinon, celle saisie dans la page.
+const configKey = typeof PRIM_API_KEY === 'string' ? PRIM_API_KEY.trim() : '';
+const apiKey = () => configKey || localStorage.getItem(KEY_NAME);
+const cache = new Map(); // une seule requête par arrêt, partagée entre les trajets
+
+const routeOf = (card) => ROUTES[reversed.has(card.base) ? [card.base, 'retour'].filter(Boolean).join('-') : card.base];
+
+// Un onglet par mode de transport. Le TVM est un bus.
+const TABS = [
+  ['rer', 'RER', ['', 'austerlitz', 'michel', 'bfm']],
+  ['bus', 'Bus', ['tf1', 'b185', 'tvm']],
+  ['tram', 'Tramway', ['t9']],
+];
+const TAB_NAME = 'onglet';
+let activeTab = TABS.some(([id]) => id === localStorage.getItem(TAB_NAME)) ? localStorage.getItem(TAB_NAME) : TABS[0][0];
+
+for (const [id, label] of TABS) {
+  const tab = el('button', label);
+  tab.type = 'button';
+  tab.id = `onglet-${id}`;
+  tab.setAttribute('role', 'tab');
+  tab.setAttribute('aria-controls', `panneau-${id}`);
+  tab.addEventListener('click', () => selectTab(id));
+  $('tabs').append(tab);
+
+  const panel = document.createElement('div');
+  panel.id = `panneau-${id}`;
+  panel.setAttribute('role', 'tabpanel');
+  panel.tabIndex = 0;
+  $('trips').append(panel);
+}
+
+function showTab() {
+  for (const [id] of TABS) {
+    const active = id === activeTab;
+    $(`onglet-${id}`).setAttribute('aria-selected', active);
+    $(`onglet-${id}`).tabIndex = active ? 0 : -1;
+    $(`panneau-${id}`).hidden = !active;
+  }
+}
+
+function selectTab(id) {
+  if (id === activeTab) return;
+  activeTab = id;
+  localStorage.setItem(TAB_NAME, id);
+  announce('');
+  $('updated').textContent = 'Chargement…';
+  showTab();
+  load();
+}
+
+// Au clavier : flèches, Origine et Fin passent d'un onglet à l'autre.
+$('tabs').addEventListener('keydown', (event) => {
+  const index = TABS.findIndex(([id]) => id === activeTab);
+  const next = { ArrowRight: index + 1, ArrowLeft: index - 1, Home: 0, End: TABS.length - 1 }[event.key];
+  if (next === undefined) return;
+  event.preventDefault();
+  const [id] = TABS[(next + TABS.length) % TABS.length];
+  selectTab(id);
+  $(`onglet-${id}`).focus();
+});
+
+function createCard(base) {
+  const section = document.createElement('section');
+
+  const heading = document.createElement('h2');
+  heading.setAttribute('aria-live', 'polite');
+  const swap = el('button', '⇄ Inverser le sens');
+  swap.type = 'button';
+  const error = el('p', '', 'error');
+  const list = el('ul', '', 'rows');
+  list.setAttribute('role', 'list');
+  const more = el('button', '');
+  more.type = 'button';
+
+  const card = { base, heading, swap, error, list, more, departures: null, expanded: false };
+  swap.addEventListener('click', () => {
+    reversed[reversed.has(base) ? 'delete' : 'add'](base);
+    localStorage.setItem(SENS_NAME, JSON.stringify([...reversed]));
+    card.departures = null;
+    showDirection(card);
+    render(card);
+    loadCard(card);
+  });
+  more.addEventListener('click', () => {
+    card.expanded = !card.expanded;
+    render(card);
+    // Après « Afficher plus », le focus va sur le premier passage qui vient d'apparaître.
+    const first = card.expanded ? card.list.children[MAX] : null;
+    if (first) {
+      first.tabIndex = -1;
+      first.focus();
+    }
+  });
+
+  section.append(heading, swap, error, list, more);
+  card.tab = TABS.find(([, , bases]) => bases.includes(base))[0];
+  $(`panneau-${card.tab}`).append(section);
+  return card;
+}
+
+function showDirection(card) {
+  const { line, from, to } = routeOf(card);
+  card.heading.replaceChildren(el('span', line.name, 'badge'), ` ${from} vers ${to}`);
+  card.swap.setAttribute('aria-label', `Inverser le sens : ${from} vers ${to}`);
+}
+
+// Met à jour un élément déjà affiché sans le détruire : le focus et le curseur d'un lecteur
+// d'écran restent en place. Seuls les textes qui ont changé sont réécrits.
+function patch(current, next) {
+  if (current.nodeType === Node.TEXT_NODE) {
+    if (current.data !== next.data) current.data = next.data;
+    return;
+  }
+  if (current.className !== next.className) current.className = next.className;
+  const olds = [...current.childNodes];
+  const news = [...next.childNodes];
+  const sameShape = olds.length === news.length && olds.every((node, i) => node.nodeName === news[i].nodeName);
+  if (sameShape) olds.forEach((node, i) => patch(node, news[i]));
+  else current.replaceChildren(...news);
+}
+
+// Même principe pour la liste : chaque passage garde son élément d'une actualisation à l'autre.
+function syncList(list, items) {
+  const existing = new Map([...list.children].map((item) => [item.dataset.key, item]));
+  const wanted = items.map((next) => {
+    const current = existing.get(next.dataset.key);
+    if (!current) return next;
+    patch(current, next);
+    return current;
+  });
+  for (const item of [...list.children]) if (!wanted.includes(item)) item.remove();
+  wanted.forEach((item, i) => {
+    if (list.children[i] !== item) list.insertBefore(item, list.children[i] ?? null);
+  });
+}
+
+function stopList(route, departure) {
+  const id = `${route.ref}|${departure.id}`;
+  const details = document.createElement('details');
+  details.open = opened.has(id);
+  details.addEventListener('toggle', () => opened[details.open ? 'add' : 'delete'](id));
+  const summary = el('summary', `Arrivées estimées aux arrêts (départ de ${clock.format(new Date(departure.time))})`);
+  const stops = document.createElement('ol');
+  stops.append(...arrivals(route, departure).map((stop) => el('li', `${clock.format(new Date(stop.time))} ${stop.name}`)));
+  details.append(summary, stops);
+  return details;
+}
+
+function row(route, d, now) {
+  const item = document.createElement('li');
+  item.dataset.key = `${route.ref}|${d.id}`;
+  if (d.cancelled) item.className = 'is-cancelled';
+
+  const minutes = Math.floor((Date.parse(d.time) - now) / 60_000);
+  const delay = d.aimed ? Math.round((Date.parse(d.time) - Date.parse(d.aimed)) / 60_000) : 0;
+  const status = d.cancelled ? el('span', 'Supprimé', 'cancelled')
+    : delay >= 1 ? el('span', `Retard ${delay} min`, 'delayed')
+    : d.delayed ? el('span', 'Retardé', 'delayed')
+    : el('span', 'À l’heure');
+
+  const parts = [
+    el('span', clock.format(new Date(d.time)), 'time'),
+    el('span', d.destination, 'dest'),
+    d.cancelled ? null : el('span', d.atStop ? 'À quai' : minutes < 1 ? 'Imminent' : `Dans ${minutes} min`),
+    d.platform ? el('span', `Voie ${d.platform}`, 'muted') : null,
+    status,
+  ].filter(Boolean);
+  // De vrais caractères entre les informations : elles restent séparées même copiées ou lues à voix haute.
+  const info = document.createElement('div');
+  info.append(...parts.flatMap((part, i) => (i ? [' ', part] : [part])));
+  item.append(info);
+  if (!d.cancelled && route.stops) item.append(stopList(route, d));
+  return item;
+}
+
+function render(card) {
+  const route = routeOf(card);
+  const now = Date.now();
+  const all = (card.departures ?? []).filter((d) => Date.parse(d.time) > now - 60_000);
+
+  const items = all.slice(0, card.expanded ? all.length : MAX).map((d) => row(route, d, now));
+  if (card.departures && !all.length) {
+    const empty = el('li', `Aucun ${route.line.vehicle} vers ${route.to} annoncé pour le moment.`);
+    empty.dataset.key = `vide|${route.ref}`;
+    items.push(empty);
+  }
+  syncList(card.list, items);
+  card.more.hidden = all.length <= MAX;
+  const label = card.expanded ? 'Afficher moins' : 'Afficher plus';
+  if (card.more.textContent !== label) card.more.textContent = label;
+  card.more.setAttribute('aria-label', `${card.more.textContent} : ${route.from} vers ${route.to}`);
+}
+
+function showKeyForm(visible) {
+  $('keyform').hidden = !visible || Boolean(configKey);
+  $('forget').hidden = visible || DEMO || Boolean(configKey);
+}
+
+async function request(ref, key) {
+  const res = await fetch(API_URL + encodeURIComponent(ref), {
+    headers: { apikey: key, Accept: 'application/json' },
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (res.status === 401 || res.status === 403) {
+    showKeyForm(true);
+    throw new Error('Clé API refusée. Vérifiez la clé et l’accès à « Prochains passages ».');
+  }
+  if (res.status === 429) throw new Error('Quota de l’API atteint. Réessayez plus tard.');
+  if (!res.ok) throw new Error(`L’API a répondu avec l’erreur ${res.status}.`);
+  return res.json();
+}
+
+async function fetchDepartures(route, key) {
+  if (DEMO) return demoData(route);
+  let entry = cache.get(route.ref);
+  if (!entry || Date.now() - entry.at >= TTL) {
+    entry = { at: Date.now(), promise: request(route.ref, key) };
+    cache.set(route.ref, entry);
+  }
+  return normalize(await entry.promise, route);
+}
+
+async function loadCard(card) {
+  const key = apiKey();
+  if (!DEMO && !key) return;
+  const route = routeOf(card);
+  try {
+    const departures = await fetchDepartures(route, key);
+    if (route !== routeOf(card)) return; // le sens a changé entre-temps
+    card.departures = departures;
+    card.error.textContent = '';
+    $('updated').textContent = `Données actualisées à ${clock.format(new Date())}`;
+    render(card);
+  } catch (err) {
+    if (route !== routeOf(card)) return;
+    const network = err instanceof TypeError || err.name === 'TimeoutError';
+    const reason = network ? 'Impossible de joindre l’API.' : err.message;
+    card.error.textContent = card.departures ? 'Horaires non actualisés.' : 'Horaires indisponibles.';
+    announce(reason);
+  }
+}
+
+const cards = TRIPS.map(createCard);
+
+async function load() {
+  if (!DEMO && !apiKey()) {
+    showKeyForm(true);
+    $('updated').textContent = 'En attente de la clé API';
+    return;
+  }
+  showKeyForm(false);
+  // Seuls les trajets de l'onglet affiché sont interrogés.
+  const visible = cards.filter((card) => card.tab === activeTab);
+  await Promise.all(visible.map(loadCard));
+  if (visible.every((card) => !card.error.textContent) && $('keyform').hidden) announce('');
+}
+
+$('keyform').addEventListener('submit', (event) => {
+  event.preventDefault();
+  localStorage.setItem(KEY_NAME, $('key').value.trim());
+  $('key').value = '';
+  cache.clear();
+  announce('');
+  load();
+});
+$('forget').addEventListener('click', () => {
+  localStorage.removeItem(KEY_NAME);
+  location.reload();
+});
+$('demo').hidden = !DEMO;
+
+showTab();
+cards.forEach((card) => { showDirection(card); render(card); });
+// Une minute entre deux actualisations : la page interroge plusieurs arrêts, il faut ménager le quota.
+setInterval(() => { if ($('auto').checked && !document.hidden) load(); }, 60_000);
+setInterval(() => { if ($('auto').checked) cards.forEach(render); }, 10_000);
+document.addEventListener('visibilitychange', () => {
+  if ($('auto').checked && !document.hidden) load();
+});
+load();
+</script>
+</body>
+</html>
