@@ -90,7 +90,7 @@ const configKey = typeof PRIM_API_KEY === 'string' ? PRIM_API_KEY.trim() : '';
 const apiKey = () => configKey || localStorage.getItem(KEY_NAME);
 const cache = new Map(); // une seule requête par arrêt, partagée entre les trajets
 
-const routeOf = (card) => ROUTES[reversed.has(card.base) ? [card.base, 'retour'].filter(Boolean).join('-') : card.base];
+const routeOf = (card, back = reversed.has(card.base)) => ROUTES[back ? [card.base, 'retour'].filter(Boolean).join('-') : card.base];
 
 // Un onglet par mode de transport. Le TVM est un bus.
 const TABS = [
@@ -189,7 +189,9 @@ function createCard(base) {
 function showDirection(card) {
   const { line, from, to } = routeOf(card);
   card.heading.replaceChildren(el('span', line.name, 'badge'), ` ${from} vers ${to}`);
-  card.swap.setAttribute('aria-label', `Inverser le sens : ${from} vers ${to}`);
+  // Le nom du bouton annonce le trajet que l'on obtiendra, et non celui affiché dans le titre.
+  const other = routeOf(card, !reversed.has(card.base));
+  card.swap.setAttribute('aria-label', `Inverser le sens : voir ${other.from} vers ${other.to}`);
 }
 
 // Met à jour un élément déjà affiché sans le détruire : le focus et le curseur d'un lecteur
