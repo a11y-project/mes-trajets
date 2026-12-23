@@ -1,0 +1,26 @@
+OBTENIR UNE CLÉ AIR FRANCE-KLM
+
+1. Aller sur https://developer.airfranceklm.com
+
+2. Créer un compte (bouton "Register" ou "Sign up"),
+   puis valider l'adresse e-mail reçue.
+
+3. Se connecter et créer un nouveau projet ("Project").
+
+4. Ajouter au projet l'API "Offers" (horaires et tarifs).
+   Si elle porte la mention "Review required", envoyer la
+   demande et attendre la réponse d'Air France-KLM.
+   Si elle n'est pas proposée, ajouter "Flight Status"
+   (horaires seulement, SANS tarifs).
+
+5. Copier la clé (et le "secret" s'il y en a un) du projet.
+
+
+IMPORTANT
+- Ne jamais écrire la clé dans un fichier du projet, ni
+  l'envoyer dans la conversation.
+- L'accès aux tarifs n'est pas garanti pour un particulier.
+- Cette API ne fournit pas, à ma connaissance, les vols
+  Transavia.
+- Les intitulés du site peuvent différer : je n'ai pas pu
+  lire le portail, ces étapes sont à adapter à l'écran.

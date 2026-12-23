@@ -1,0 +1,47 @@
+OBTENIR LA CLÉ SERPAPI ET ACTIVER LE RELEVÉ DES VOLS
+
+
+A. CRÉER LE COMPTE
+
+1. Aller sur https://serpapi.com et cliquer sur "Register"
+   (ou "Sign up").
+2. Remplir le formulaire.
+3. Valider son adresse e-mail. Le site peut aussi demander
+   de vérifier un numéro de téléphone.
+4. Choisir la formule gratuite (250 recherches par mois).
+
+
+B. RÉCUPÉRER LA CLÉ (TOKEN)
+
+5. Se connecter, puis ouvrir https://serpapi.com/manage-api-key
+6. Copier la clé ("Private API Key").
+
+
+C. LA METTRE DANS GITHUB (elle y reste secrète)
+
+Les fichiers doivent d'abord être poussés sur GitHub.
+
+7. Ouvrir
+   https://github.com/a11y-project/mes-trajets/settings/secrets/actions
+8. Cliquer sur "New repository secret".
+9. Name   : SERPAPI_KEY
+   Secret : coller la clé
+   Puis cliquer sur "Add secret".
+
+
+D. LANCER LE PREMIER RELEVÉ
+
+10. Ouvrir https://github.com/a11y-project/mes-trajets/actions
+11. Choisir "Relevé des vols", puis "Run workflow".
+12. Après quelques minutes, ouvrir
+    https://a11y-project.github.io/mes-trajets/vols/
+    et vérifier que les vols Air France ET Transavia apparaissent.
+
+
+IMPORTANT
+- Ne jamais écrire la clé dans ce fichier ni dans un autre
+  fichier du projet.
+- Le relevé se fait ensuite seul chaque jour : environ
+  248 recherches par mois sur les 250 gratuites. Un lancement
+  manuel en consomme 8 : éviter de le relancer sans besoin.
+- Les intitulés du site peuvent différer un peu.

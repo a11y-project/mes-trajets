@@ -1,0 +1,391 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vols Paris – Marseille, Air France et Transavia</title>
+<style>
+  :root { color-scheme: light dark; --bg: #fff; --fg: #14181f; --muted: #4a5261; --line: #d5d9e0; --warn: #8a4b00; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #12151b; --fg: #f1f3f7; --muted: #b6bdca; --line: #343a46; --warn: #ffbd66; }
+  }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 1rem/1.5 system-ui, sans-serif; }
+  main { max-width: 46rem; margin: 0 auto; padding: 1rem; }
+  h1 { font-size: 1.5rem; line-height: 1.25; }
+  h2 { font-size: 1.25rem; }
+  select, input, button { font: inherit; padding: .3rem .6rem; }
+  #days { display: flex; flex-wrap: wrap; gap: .5rem; margin-bottom: 1rem; }
+  #days [role="tab"] { background: none; color: inherit; border: 1px solid var(--line); border-radius: .4rem; padding: .5rem .75rem; cursor: pointer; text-align: left; }
+  #days [role="tab"][aria-selected="true"] { border: 3px solid currentColor; font-weight: 700; }
+  #days span { display: block; }
+  [hidden] { display: none !important; }
+  #flights { list-style: none; margin: 0; padding: 0; font-variant-numeric: tabular-nums; }
+  #flights > li { border: 1px solid var(--line); border-radius: .6rem; padding: .75rem 1rem; margin-bottom: .75rem; line-height: 1.8; }
+  #flights h3 { font-size: 1.1rem; margin: 0 0 .25rem; }
+  #flights ul { margin: 0; padding-left: 1.25rem; }
+  .price { font-size: 1.25rem; font-weight: 700; }
+  .muted { color: var(--muted); }
+  #message:not(:empty) { border: 2px solid var(--warn); border-radius: .4rem; padding: .5rem .75rem; }
+</style>
+</head>
+<body>
+<main>
+  <h1 id="title">Vols Paris – Marseille, Air France et Transavia</h1>
+  <p id="quota" role="status"></p>
+  <form id="search">
+    <p><label>Date <select id="date"></select></label>
+      <button type="button" id="swap" aria-label="Inverser le sens : Marseille vers Paris">⇄ Inverser le sens</button>
+      <button id="submit">Rechercher</button></p>
+  </form>
+  <div id="message" role="status"></div>
+
+  <form id="keyform" hidden>
+    <p><label for="key">Clé API Air France-KLM</label>
+      <input type="password" id="key" required autocomplete="off">
+      <button>Enregistrer</button></p>
+    <p><small>La clé reste dans ce navigateur et n'est envoyée qu'à Air France-KLM.</small></p>
+  </form>
+
+  <h2 id="route" aria-live="polite">Paris vers Marseille</h2>
+  <div id="days" role="tablist" aria-label="Dates autour de votre recherche" hidden></div>
+  <div id="panel">
+    <p class="muted" id="updated" role="status"></p>
+    <ul id="flights" role="list"></ul>
+  </div>
+  <p><button type="button" id="forget" hidden>Oublier la clé API</button></p>
+  <p><small>Prix d'un aller simple pour un adulte, fournis par l’API Air France-KLM au moment de la recherche. Ils changent souvent :
+    vérifiez sur <a href="https://wwws.airfrance.fr">Air France</a> ou
+    <a href="https://www.transavia.com/fr-FR/accueil/">Transavia</a> avant de réserver.</small></p>
+</main>
+
+<script src="config.js"></script>
+<script>
+// La clé de config.js est prioritaire ; sinon, celle saisie dans la page.
+const configKey = typeof AFKL_API_KEY === 'string' ? AFKL_API_KEY.trim() : '';
+const API_URL = 'https://api.airfranceklm.com/opendata/offers/v3/';
+const KEY_NAME = 'afkl-api-key';
+const TTL = 30 * 60_000; // une même recherche est réutilisée pendant 30 minutes, sans nouvel appel
+const $ = (id) => document.getElementById(id);
+const DEMO = new URLSearchParams(location.search).has('demo');
+const AIRPORTS = { ORY: 'Orly', CDG: 'Roissy-CDG', MRS: 'Marseille' };
+const PARIS = { code: 'PAR', type: 'CITY' };
+const MARSEILLE = { code: 'MRS', type: 'AIRPORT' };
+const stamp = new Intl.DateTimeFormat('fr-FR', { dateStyle: 'long', timeStyle: 'short', timeZone: 'Europe/Paris' });
+const euros = new Intl.NumberFormat('fr-FR', { style: 'currency', currency: 'EUR' });
+const day = (offset) =>
+  new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Paris' }).format(new Date(Date.now() + offset * 86_400_000));
+let sens = 'aller';
+
+function el(tag, content, className) {
+  const node = document.createElement(tag);
+  node.textContent = content;
+  if (className) node.className = className;
+  return node;
+}
+
+function flights(json) {
+  // Offre la moins chère de chaque vol.
+  const offers = new Map();
+  for (const { flightProducts } of json.recommendations ?? []) {
+    for (const product of flightProducts) {
+      const [connection] = product.connections;
+      const price = product.price.totalPrice;
+      if (!(offers.get(connection.connectionId)?.price <= price)) {
+        offers.set(connection.connectionId, {
+          price, seats: connection.numberOfSeatsAvailable ?? null, fare: connection.fareFamily?.code ?? null,
+        });
+      }
+    }
+  }
+  return (json.connections?.[0] ?? [])
+    .filter((c) => c.segments.length === 1) // vols directs
+    .map(({ id, segments: [s] }) => {
+      const operator = s.marketingFlight.operatingFlight ?? s.marketingFlight;
+      return {
+        from: s.origin.code,
+        to: s.destination.code,
+        departure: s.departureDateTime.slice(11, 16),
+        arrival: s.arrivalDateTime.slice(11, 16),
+        airline: operator.carrier.name,
+        aircraft: operator.equipmentType?.name ?? null,
+        number: `${s.marketingFlight.carrier.code} ${s.marketingFlight.number}`,
+        price: offers.get(id)?.price ?? null,
+        seats: offers.get(id)?.seats ?? null,
+        fare: offers.get(id)?.fare ?? null,
+      };
+    })
+    .sort((a, b) => a.departure.localeCompare(b.departure));
+}
+
+function demoFlights() {
+  const flight = (from, to, departure, arrival, airline, number, price) => ({ from, to, departure, arrival, airline, number, price });
+  return sens === 'aller'
+    ? [flight('ORY', 'MRS', '07:00', '08:20', 'Transavia (démo)', 'TO 0000', 50), flight('CDG', 'MRS', '09:30', '10:55', 'Air France (démo)', 'AF 0000', 100)]
+    : [flight('MRS', 'ORY', '18:00', '19:25', 'Transavia (démo)', 'TO 0001', 50)];
+}
+
+// L'API n'indique pas le quota restant : on compte les appels faits depuis ce navigateur.
+const COUNT_NAME = 'afkl-appels';
+const today = () => new Date().toISOString().slice(0, 10); // jour UTC
+function calls() {
+  const saved = JSON.parse(localStorage.getItem(COUNT_NAME) ?? 'null');
+  return saved?.day === today() ? saved.n : 0;
+}
+function showQuota() {
+  const quota = typeof AFKL_QUOTA_JOUR === 'number' ? AFKL_QUOTA_JOUR : 100;
+  $('quota').textContent = `Requêtes restantes aujourd’hui (estimation) : ${Math.max(0, quota - calls())} sur ${quota}`;
+}
+function countCall() {
+  localStorage.setItem(COUNT_NAME, JSON.stringify({ day: today(), n: calls() + 1 }));
+  showQuota();
+}
+
+const airports = () => (sens === 'aller' ? [PARIS, MARSEILLE] : [MARSEILLE, PARIS]);
+
+// Air France n'accepte qu'un appel par seconde : les appels attendent leur tour.
+let nextSlot = 0;
+async function waitTurn() {
+  const start = Math.max(Date.now(), nextSlot);
+  nextSlot = start + 1200;
+  await new Promise((resolve) => setTimeout(resolve, start - Date.now()));
+}
+
+async function post(path, connection, extra, key) {
+  const [origin, destination] = airports(); // le sens au moment de la demande
+  await waitTurn();
+  countCall();
+  const res = await fetch(API_URL + path, {
+    method: 'POST',
+    headers: {
+      'API-Key': key, 'AFKL-TRAVEL-Host': 'AF', 'Accept-Language': 'fr-FR',
+      'Content-Type': 'application/json', Accept: 'application/hal+json',
+    },
+    body: JSON.stringify({
+      ...extra, commercialCabins: ['ECONOMY'], passengers: [{ id: 1, type: 'ADT' }], bookingFlow: 'LEISURE',
+      requestedConnections: [{ ...connection, origin, destination }],
+    }),
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (res.headers.get('X-Mashery-Error-Code')?.includes('OVER_QPS')) {
+    throw new Error('Trop de demandes en même temps. Réessayez dans quelques secondes.');
+  }
+  if (res.status === 401 || res.status === 403) {
+    $('keyform').hidden = Boolean(configKey);
+    throw new Error('Recherche refusée : clé incorrecte ou quota atteint.');
+  }
+  if (!res.ok) throw new Error(`L’API a répondu avec l’erreur ${res.status}.`);
+  return res.json();
+}
+
+// Prix le plus bas de chaque jour d'une période, obtenu en un seul appel : { '2026-12-26': 79, … }
+function lowestPrices(json) {
+  const dates = new Map((json.connections?.[0] ?? []).map((c) => [c.id, c.departureDate]));
+  const prices = {};
+  for (const { flightProducts } of json.recommendations ?? []) {
+    for (const product of flightProducts) {
+      const date = dates.get(product.connections[0].connectionId);
+      const price = product.price.totalPrice;
+      if (date && !(prices[date] <= price)) prices[date] = price;
+    }
+  }
+  return prices;
+}
+
+// Une réponse récente est réutilisée : aucune requête n'est alors consommée.
+async function remember(name, load) {
+  const cached = JSON.parse(sessionStorage.getItem(name) ?? 'null');
+  if (cached && Date.now() - cached.at < TTL) return cached;
+  const entry = { at: Date.now(), value: await load() };
+  sessionStorage.setItem(name, JSON.stringify(entry));
+  return entry;
+}
+
+function show(list, at) {
+  $('updated').textContent = `${list.length} vol(s), recherche du ${stamp.format(at)}`;
+  $('flights').replaceChildren(...list.map((f) => {
+    const item = document.createElement('li');
+    const price = f.price === null ? 'prix non communiqué' : euros.format(f.price);
+    const details = document.createElement('ul');
+    details.append(...[
+      ['Compagnie', f.airline],
+      ['Vol', f.number],
+      ['Avion', f.aircraft ?? 'non précisé'],
+      ['Places restantes à ce tarif', f.seats ?? 'non précisé'],
+      ['Gamme tarifaire', f.fare ?? 'non précisée'],
+    ].map(([label, value]) => el('li', `${label} : ${value}`)));
+    item.append(
+      el('h3', `${f.departure} ${AIRPORTS[f.from] ?? f.from} vers ${f.arrival} ${AIRPORTS[f.to] ?? f.to}, ${price}`),
+      details,
+    );
+    return item;
+  }));
+  if (!list.length) $('flights').append(el('li', 'Aucun vol direct trouvé à cette date.'));
+}
+
+function clearResults() {
+  $('flights').replaceChildren();
+  $('updated').textContent = '';
+  $('message').textContent = DEMO ? 'Mode démo : vols et prix fictifs.' : '';
+}
+
+function clearDays() {
+  $('days').replaceChildren();
+  $('days').hidden = true;
+  $('panel').removeAttribute('role');
+  clearResults();
+}
+
+const tabDate = new Intl.DateTimeFormat('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' });
+const shift = (date, days) => new Date(Date.parse(`${date}T12:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
+// Deux jours avant et deux jours après la date choisie, sans remonter dans le passé.
+const around = (date) => [-2, -1, 0, 1, 2].map((n) => shift(date, n)).filter((d) => d >= day(0));
+
+function setTabPrice(date, price) {
+  const label = $(`jour-${date}`)?.lastChild;
+  if (label) label.textContent = price === undefined || price === null ? 'pas de prix' : `dès ${euros.format(price)}`;
+}
+
+function selectTab(date) {
+  for (const tab of $('days').children) {
+    const active = tab.id === `jour-${date}`;
+    tab.setAttribute('aria-selected', active);
+    tab.tabIndex = active ? 0 : -1;
+  }
+}
+
+function showDays(dates, prices, selected) {
+  $('days').replaceChildren(...dates.map((date) => {
+    const tab = document.createElement('button');
+    tab.type = 'button';
+    tab.id = `jour-${date}`;
+    tab.setAttribute('role', 'tab');
+    tab.setAttribute('aria-controls', 'panel');
+    tab.append(el('span', tabDate.format(new Date(`${date}T12:00Z`))), ' ', el('span', ''));
+    tab.addEventListener('click', () => {
+      $('date').value = date;
+      selectTab(date);
+      loadFlights(date);
+    });
+    return tab;
+  }));
+  $('days').hidden = false;
+  $('panel').setAttribute('role', 'tabpanel');
+  for (const date of dates) setTabPrice(date, prices[date]);
+  selectTab(selected);
+}
+
+// Au clavier, les flèches déplacent seulement le focus : Entrée ou Espace lance la recherche,
+// pour ne pas consommer de requêtes en parcourant les dates.
+$('days').addEventListener('keydown', (event) => {
+  const tabs = [...$('days').children];
+  const index = tabs.indexOf(document.activeElement);
+  const next = { ArrowRight: index + 1, ArrowLeft: index - 1, Home: 0, End: tabs.length - 1 }[event.key];
+  if (index < 0 || next === undefined) return;
+  event.preventDefault();
+  tabs[(next + tabs.length) % tabs.length].focus();
+});
+
+function apiKey() {
+  const key = configKey || localStorage.getItem(KEY_NAME);
+  if (!key) {
+    $('keyform').hidden = false;
+    $('message').textContent = 'Saisissez votre clé API, puis relancez la recherche.';
+  }
+  return key;
+}
+
+let latest = 0; // seule la dernière demande a le droit de s'afficher
+
+async function loadFlights(date) {
+  const run = ++latest;
+  clearResults();
+  if (DEMO) return show(demoFlights(), new Date());
+  const key = apiKey();
+  if (!key) return;
+  $('updated').textContent = 'Recherche en cours…';
+  try {
+    const { at, value: list } = await remember(`vols3|${sens}|${date}`, async () =>
+      flights(await post('available-offers', { departureDate: date }, {}, key)));
+    if (run !== latest) return;
+    $('keyform').hidden = true;
+    $('forget').hidden = Boolean(configKey);
+    show(list, new Date(at));
+    // L'onglet reprend le prix le plus bas de la liste affichée.
+    const prices = list.map((f) => f.price).filter((p) => p !== null);
+    if (prices.length) setTabPrice(date, Math.min(...prices));
+  } catch (err) {
+    if (run !== latest) return;
+    $('updated').textContent = '';
+    $('message').textContent = err instanceof TypeError || err.name === 'TimeoutError' ? 'Impossible de joindre l’API.' : err.message;
+  }
+}
+
+async function search() {
+  clearDays();
+  const selected = $('date').value;
+  const dates = around(selected);
+  if (DEMO) {
+    showDays(dates, Object.fromEntries(dates.map((d, i) => [d, 50 + i * 10])), selected);
+    return loadFlights(selected);
+  }
+  const key = apiKey();
+  if (!key) return;
+  $('submit').disabled = true;
+  $('updated').textContent = 'Recherche en cours…';
+  const direction = sens;
+  let prices = {};
+  try {
+    const interval = `${dates[0]}/${dates.at(-1)}`;
+    prices = (await remember(`prix|${direction}|${interval}`, async () =>
+      lowestPrices(await post('lowest-fare-offers', { dateInterval: interval }, { type: 'DAY' }, key)))).value;
+  } catch {
+    // Sans les prix, les onglets restent utilisables et les vols sont tout de même cherchés.
+  }
+  $('submit').disabled = false;
+  if (direction !== sens || $('date').value !== selected) return; // le choix a changé entre-temps
+  showDays(dates, prices, selected);
+  await loadFlights(selected);
+}
+
+showQuota();
+window.addEventListener('storage', showQuota); // recherches faites dans un autre onglet
+// Les 90 prochains jours, par exemple « jeudi 24 décembre 2026 ». Demain est présélectionné.
+const longDate = new Intl.DateTimeFormat('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+for (let offset = 0; offset < 90; offset++) {
+  const value = day(offset);
+  $('date').add(new Option(longDate.format(new Date(`${value}T12:00Z`)), value, offset === 1, offset === 1));
+}
+$('forget').hidden = DEMO || Boolean(configKey) || !localStorage.getItem(KEY_NAME);
+clearDays();
+
+// Aucun appel à l'API sans action : bouton « Rechercher » ou choix d'un onglet de date.
+$('search').addEventListener('submit', (event) => { event.preventDefault(); search(); });
+$('date').addEventListener('change', () => { latest++; clearDays(); });
+$('swap').addEventListener('click', () => {
+  sens = sens === 'aller' ? 'retour' : 'aller';
+  const [route, other] = sens === 'aller' ? ['Paris vers Marseille', 'Marseille vers Paris'] : ['Marseille vers Paris', 'Paris vers Marseille'];
+  $('route').textContent = route;
+  // Le titre de la page et celui de l’onglet suivent le sens.
+  const title = `Vols ${route.replace(' vers ', ' – ')}, Air France et Transavia`;
+  $('title').textContent = title;
+  document.title = title;
+  // Comme sur la page des trajets : le bouton annonce le sens obtenu en l’activant.
+  $('swap').setAttribute('aria-label', `Inverser le sens : ${other}`);
+  latest++;
+  clearDays();
+});
+$('keyform').addEventListener('submit', (event) => {
+  event.preventDefault();
+  localStorage.setItem(KEY_NAME, $('key').value.trim());
+  $('key').value = '';
+  $('keyform').hidden = true;
+  $('forget').hidden = false;
+  search();
+});
+$('forget').addEventListener('click', () => {
+  localStorage.removeItem(KEY_NAME);
+  location.reload();
+});
+</script>
+</body>
+</html>
