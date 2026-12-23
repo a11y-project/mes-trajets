@@ -263,6 +263,7 @@ function showDays(dates, prices, selected) {
     tab.append(el('span', tabDate.format(new Date(`${date}T12:00Z`))), ' ', el('span', ''));
     tab.addEventListener('click', () => {
       $('date').value = date;
+      saveDate();
       selectTab(date);
       loadFlights(date);
     });
@@ -355,11 +356,16 @@ for (let offset = 0; offset < 90; offset++) {
   const value = day(offset);
   $('date').add(new Option(longDate.format(new Date(`${value}T12:00Z`)), value, offset === 1, offset === 1));
 }
+// La dernière date recherchée est reprise, sauf si elle est passée. Aucune recherche n’est lancée.
+const DATE_NAME = 'vols-date';
+const saveDate = () => localStorage.setItem(DATE_NAME, $('date').value);
+const savedDate = localStorage.getItem(DATE_NAME);
+if ([...$('date').options].some((o) => o.value === savedDate)) $('date').value = savedDate;
 $('forget').hidden = DEMO || Boolean(configKey) || !localStorage.getItem(KEY_NAME);
 clearDays();
 
 // Aucun appel à l'API sans action : bouton « Rechercher » ou choix d'un onglet de date.
-$('search').addEventListener('submit', (event) => { event.preventDefault(); search(); });
+$('search').addEventListener('submit', (event) => { event.preventDefault(); saveDate(); search(); });
 $('date').addEventListener('change', () => { latest++; clearDays(); });
 $('swap').addEventListener('click', () => {
   sens = sens === 'aller' ? 'retour' : 'aller';
